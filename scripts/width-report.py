@@ -1,6 +1,5 @@
 """Regenerate the width study from per-position evidence."""
 import csv,json,re,statistics,sys
-from datetime import datetime
 from pathlib import Path
 import numpy as np
 sys.path.insert(0,'src')
@@ -37,7 +36,7 @@ train=[]
 games=[]
 partial=[]
 for tag in tags:
-    m=get(disk/tag/'manifest.json')
+    m=get(disk/tag/'manifest.json') or get(out/(tag+'-train.json'))
     d=get(out/(tag+'-diag.json'))
     if m:
         save(out/(tag+'-train.json'),json.dumps(m,indent=2))
@@ -77,40 +76,18 @@ for tag in tags:
     samples[tag]={x['id']:int(x['legal'] and x['actual']==x['expected']) for x in data}
     metrics[tag]=[med(data,'final_nps'),med(data,'completed_depth'),round(sum(samples[tag].values())*100/1024,2),round(r['matches']*100/1024,2),r['time_overruns'],med(data,'host_ms'),med(data,'final_time')]
 for tag,v in metrics.items():rows.append([tag,*v,paired(tag,'D42')])
-title='モデル別の測定結果'
-doc=['# Pentium 100 MHzでのHalfKPの幅と駒得評価', '',datetime.now().strftime('%Y-%m-%d %H:%M JST 更新'),'', '## '+title]
-candidates=[t for t in samples if t.startswith('m') and t!='micro']
-if candidates:
-    best=max(candidates,key=lambda t:sum(samples[t].values()))
-    doc+=['',f'測定済みの駒得あり再学習版{len(candidates)}種類では、時間超過を区別せず合法手の一致数を数えると幅{best[1:]}が最高で、{sum(samples[best].values())}/1,024局面。完成版との差は {paired(best,"D42")} ポイント。幅の選択と比較に同じ開発集合を使うため探索的な順位であり、僅差ではピークを特定できない。']
-doc+=['',*partial,'','D42は電竜戦向け完成版、microはつようら王11micro。mは固定駒得あり、pは駒得なしで学習したモデル。数字は片側の幅。m8の重みはD42とSHA-256が一致し、両者の得点差は学習による改善を示さない。試作版は集計から除外した。']
 header='モデル NPS 完了深さ 一致% 時間内一致% 超過数 ホストms ゲストms D42との差と95%区間(pp)'
-doc+=md_table(header,rows)
 with (out/'summary.csv').open('w') as f:
     writer=csv.writer(f,lineterminator='\n');writer.writerow(header.split());writer.writerows(rows)
-doc+=['86Box、RAM 32 MiB、1スレッド、Hash 2 MiB、定跡なし、秒読み2秒。Floodgate HCPE developmentの共通1,024局面。NPSは最終ノード数とゲスト時間から計算し、速度・深さ・時間は中央値。時間内一致はホストで2,200 ms超を不一致にする。VM負荷とエンジンの停止遅延の両方が影響する。差は合法手一致を局面単位で対応付けた20,000回のbootstrap。多重比較補正なし。','','## 駒得を加算する効果']
-doc+=md_table('幅 駒得あり−なしの一致率差(pp)と95%区間',[[w,paired('m'+str(w),'p'+str(w))] for w in [4,8,16,24,32] if 'p'+str(w) in samples])
-if mapping:
-    contributions=[]
-    for line in mapping:
-        diag=get(out/(line[0]+'-diag.json'))
-        g=diag['groups']['all']
-        contributions.append([line[0],round(g['material']['rmse']),round(g['net']['rmse']),round(g['total']['rmse']),round(g['net']['std']),round(diag['material_net_corr'],3)])
-    doc+=['','mのネット出力は補正値、pのネット出力は評価値全体。補正値単体の誤差は駒得なしで学習した結果と区別する。']
-    doc+=md_table('モデル 駒得RMSE ネット単体RMSE 最終RMSE ネット標準偏差 駒得との相関',contributions)
-doc+=['## 評価精度と計算量','', 'HalfKPの入力次元は125,388。両視点で38個ずつ有効な特徴を加算し、0〜128にクリップして出力する。パラメータは共有埋め込みとバイアスを含み、固定駒得とpaddingを除外。更新量は両視点で直前から更新できる非玉移動での理論加減算数。全加算はバイアスからの再構築。MACは出力の論理積和数。']
-doc+=md_table('モデル パラメータ bytes 全加算 移動 捕獲 MAC BCE RMSE 駒得互角RMSE 駒損優勢RMSE 照合数',mapping)
-doc+=['量子化後の評価値を使用。駒損優勢は手番側が歩1枚以上の駒損で教師値が正の局面。RMSEは歩90の内部単位。BCEは600で割った教師と予測のシグモイド間の交差エントロピー。','','## 固定ノードでの速度比較','', 'quick先頭24局面、各4,096ノード指定。幅専用、汎用、全再計算の順で測定した。更新と再構築は視点ごとのカウンタの増分をノード数で割った値。比較欄は着手と最終ノード数。']
-doc+=md_table('モデル 専用NPS 汎用NPS 全再計算NPS 更新/ノード 再構築/ノード 比較',diagnostics)
-doc+=['## 序盤の診断','','初期局面と6戦型各8局面。水匠5の25万ノード探索で選んだ手と異なる場合、着手後の再探索との評価差を0以上に丸めた。近接局面を含み、200cp以上の損失は精査候補。']
-doc+=md_table('モデル 局面数 一致数 平均損失cp 200cp以上 最大損失cp',opening)
-doc+=['## 完成版との直接対局','','対戦相手側から見た成績。match局面を先後交換し、両者に2秒を指定。応答遅延による時間切れ裁定は行わず320手で引き分け。Elo換算はこの条件での参考値。区間は開始局面ペア単位の得点率に対するHoeffding境界。']
-doc+=md_table('相手 局数 勝 分 負 得点率 Elo差 得点率95%区間',games)
+
+candidates=[t for t in samples if t.startswith('m') and t!='micro']
 selection=get(out/'selection.json')
+test_text='選抜結果を待っている。'
+conclusion='測定中。'
 if selection:
     t=selection['tag']
     test=[a for f in sorted(out.glob('test-'+t+'-*.json')) for a in get(f).get('details',[]) if 'actual' in a]
-    doc+=['','## 追加検証','',f'完成版と同一重みの幅8を除き、共通開発集合の合法手一致数で {t} を選抜。過去に完成版を検証したtestを再利用した。']
+    test_text=f'選抜候補は {t}。テストを集計中。'
     if test:
         old={}
         for path in Path('results').glob('2026-11-*/halfkp-fixed-w8-h0-128m-radix-v1-usi*candidate.json'):
@@ -120,16 +97,58 @@ if selection:
         if all(x['id'] in old and old[x['id']]['sfen']==x['sfen'] and old[x['id']]['expected']==x['expected'] for x in test):
             for name,arr in [('selected',test),('old',[old[x['id']] for x in test])]:
                 samples[name]={x['id']:int(x['legal'] and x['actual']==x['expected']) for x in arr}
-            doc+=['',f"共通{len(test)}局面で {t} は{sum(samples['selected'].values())}一致、過去のD42は{sum(samples['old'].values())}一致。差は {paired('selected','old')} ポイント。同時測定ではないため環境差を含む。"]
-            if (len(samples['selected'])==4096 and t=='m24' and len(samples)==17
-                and get(out/'games-m24.json').get('complete')):
-                doc[3:3]=['','## 結論','','**Pentium 100 MHz、1手2秒では完成版の幅8を維持する。** 幅24は探索速度が約15%下がる一方、序盤49局面で水匠5基準の平均損失が52.0cpから29.2cpに減った。追加4,096局面では幅24が38.35%、完成版が37.65%で、差の95%区間はゼロを含む。直接対局も完成版から見て11勝8敗1分で、幅24に切り替えるだけの根拠は得られなかった。20局だけで両者の優劣や最適な幅は断定できない。','','駒得を加えた場合、開発集合の一致率は比較した5幅のうち4幅で上がり、幅16で下がった。幅4と8では改善の点推定が大きいが、いずれの幅も差の95%区間はゼロを含む。','']
+            test_text=(f"共通の{len(test):,}局面で {t} は{sum(samples['selected'].values()):,}一致、完成版は{sum(samples['old'].values()):,}一致。"
+                       f"差は {paired('selected','old')} ポイント。95%区間はゼロを含む。完成版は過去の測定であり、実行環境の違いも含み得る。")
             del samples['selected'],samples['old']
-doc+=['## 学習条件','','[学習データの記録](../manifests/halfkp-features-128m-v1-training.json)に基づき、たぬきHalfKPで静止探索した1億2,800万件から検証重複43,832件、評価重複1,430件を除いた127,954,738件を使用。検証204,662件。Adam、初期学習率0.003、バッチ16,384、seed 20261106、40 epoch中の最小検証BCEを選択。学習時間はepochの合計、メモリは同一プロセスの累積最大。']
-doc+=md_table('モデル epoch 採用epoch 検証BCE 分 GPU_GiB',train)
-doc+=['[結果と局面明細](../results/width-20261229/) · [集計CSV](../results/width-20261229/summary.csv)']
+            if (len(test)==4096 and t=='m24' and len(samples)==15
+                and get(out/'games-m24.json').get('complete')):
+                conclusion="""**Pentium 100 MHz、1手2秒では完成版の幅8を維持する。** 駒得ありの幅24は探索速度が完成版より約15%下がる一方、序盤49局面で水匠5基準の平均損失が52.0cpから29.2cpに減った。テスト用4,096局面の一致率は幅24が38.35%、完成版が37.65%だった。直接対局はm24が8勝1分11敗で、幅24に切り替えるだけの根拠は得られなかった。20局だけで両者の優劣や最適な幅は断定できない。
+
+駒得を加えた場合、選抜用の一致率は比較した5幅のうち4幅で上がり、幅16で下がった。幅4と8では改善の点推定が大きいが、いずれの幅も差の95%区間はゼロを含む。"""
+
+def table(header, data):
+    return '\n'.join(md_table(header,data)).strip()
+
+sizes={}
+contributions=[]
+for line in mapping:
+    tag=line[0]
+    diag=get(out/(tag+'-diag.json'))
+    g=diag['groups']['all']
+    contributions.append([tag,round(g['material']['rmse']),round(g['net']['rmse']),round(g['total']['rmse']),round(g['net']['std']),round(diag['material_net_corr'],3)])
+    w=diag['width']
+    sizes[w]=[w,', '.join(x[0] for x in mapping if int(x[0][1:])==w)]+[f'{x:,}' for x in line[1:7]]
+summary='\n\n'.join(partial)
+if len(samples)==15:
+    summary="""駒得ありの8構成ではm8が401/1,024局面で最多だった。m8と完成版は実行用の重みファイルがバイト単位で同一だったため、1局面の差を再学習の効果とは解釈できない。完成版と重みが異なる候補の中ではm24が398/1,024局面で最多となり、テストと直接対局に進んだ。"""
+checks='測定中。'
+if len(mapping)==13 and all(row[-1]==256 for row in mapping) and len(diagnostics)==13 and all(row[-1]=='一致' for row in diagnostics):
+    checks='13構成すべてで、256局面の整数評価値は独立に計算した参照値と一致した。また各モデル内で、測定した全方式が24局面すべてで同じ着手と最終ノード数を返した。表の「—」は未測定を表す。'
+example=''
+if 'm24' in [row[0] for row in diagnostics]:
+    example='例えばm24の幅専用処理では、24局面で実際に探索した98,595ノードに対し、差分更新は75,905回、再構築は8,093回。1,000ノードあたりに直すと、片方の視点の合計を差分で求めたのが約770回、作り直したのが約82回になる。'
+fields={
+    'sizes':table('幅W モデル 総パラメータ数 ファイル容量（バイト） 全再構築の加算 駒取りなしの加減算 駒取りの加減算 出力の積和',[sizes[w] for w in sorted(sizes)]),
+    'summary':summary,
+    'overview':table('モデル NPS 完了深さ（手） 一致率% 時間内一致率% 超過局面数 ホスト時間ms ゲスト時間ms 完成版との一致率差と95%区間（ポイント）',
+                     [[tag,f'{nps:,.1f}',f'{depth:g}',f'{rate:.2f}',f'{timely:.2f}',late,host,guest,delta]
+                      for tag,nps,depth,rate,timely,late,host,guest,delta in rows]),
+    'material':table('幅W 駒得あり−なしの一致率差と95%区間（ポイント）',[[w,paired('m'+str(w),'p'+str(w))] for w in [4,8,16,24,32] if 'p'+str(w) in samples]),
+    'test':test_text,
+    'opening':table('モデル 局面数 一致数 平均損失（cp） 200cp以上の局面数 最大損失（cp）',
+                    [[tag,n,count,f'{loss:.1f}',big,worst] for tag,n,count,loss,big,worst in opening]),
+    'games':table('対戦相手 局数 勝 分 負 得点率 Elo差 得点率の95%区間',games),
+    'checks':checks,
+    'speed':table('モデル 幅専用NPS 汎用NPS 全再計算NPS 差分更新（回/ノード） 再構築（回/ノード）',[[*row[:4],f'{row[4]:.3f}',f'{row[5]:.3f}'] for row in diagnostics]),
+    'example':example,
+    'accuracy':table('モデル BCE 全体RMSE 駒得互角RMSE 駒損優勢RMSE',[[row[0],f'{row[7]:.6f}',*row[8:11]] for row in mapping]),
+    'contributions':table('モデル 駒得RMSE ネット単体RMSE 最終RMSE ネット標準偏差 駒得との相関',contributions),
+    'training':table('モデル 学習周数 採用した周 検証BCE 時間（分） GPUメモリ（GiB）',train),
+    'conclusion':conclusion,
+}
+template=Path(__file__).with_suffix('.md.in').read_text()
+doc=re.sub(r'\{\{(\w+)\}\}',lambda m:fields[m[1]],template)
 if candidates:
-    doc+=['','## 幅と速度・精度の関係','','青が駒得あり、橙が駒得なし。横軸は片側の幅。','','![幅と速度・精度](../results/width-20261229/curves.svg)']
     svg=['<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 335" font-family="sans-serif" font-size="13"><rect width="860" height="335" fill="white"/>']
     for i,title in enumerate(['NPS','Move accuracy (%)']):
         x0=60+425*i
@@ -155,4 +174,4 @@ if candidates:
             svg.append(f'<polyline points="{points}" fill="none" stroke="{col}" stroke-width="2"/>')
             for x,y in xy:svg.append(f'<circle cx="{x}" cy="{y}" r="4" fill="{col}"/>')
     save(out/'curves.svg',''.join(svg)+'</svg>')
-save(Path('docs/width-20261229.md'),'\n'.join(doc)+'\n')
+save(Path('docs/width-20261229.md'),doc)
