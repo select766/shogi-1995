@@ -27,11 +27,12 @@ bool tiny_output32=false;
 bool tiny_fixed_radix=false;
 unsigned tiny_generation=1;
 bool tiny_verify=false;
+bool tiny_pure=false, tiny_refresh_only=false, tiny_generic=false;
 uint64_t tiny_incremental_count=0,tiny_refresh_count=0,tiny_verification_count=0;
 uint64_t tiny_radix_verification_count=0;
 
 void psqt_stats() {
-    unsigned kernel_width=tiny_loaded && tiny_standard_halfkp && (tiny_width==8 || tiny_width==16)?tiny_width:0;
+    unsigned kernel_width=tiny_loaded && tiny_standard_halfkp && !tiny_generic && (tiny_width==4 || tiny_width==6 || tiny_width==8 || tiny_width==10 || tiny_width==12 || tiny_width==16 || tiny_width==24 || tiny_width==32)?tiny_width:0;
     std::printf("info string shogi1995 accumulators incremental=%llu refresh=%llu verified=%llu output_bits=%u kernel_width=%u fc_packed=0 fc_bits=%u accumulator_packed=0 accumulator_bits=%u head_radix=%u head_verified=%llu\n",
                 (unsigned long long)tiny_incremental_count,(unsigned long long)tiny_refresh_count,
                 (unsigned long long)tiny_verification_count,unsigned(tiny_loaded?(tiny_output32?32:64):0),kernel_width,
@@ -53,6 +54,12 @@ void psqt_options(OptionsMap& options) {
         if(++tiny_generation==0)++tiny_generation;
         return std::nullopt;
     }));
+    options.add("EvalRefreshOnly",Option(false,[](const Option& option) {
+        tiny_refresh_only=bool(option);return std::nullopt;
+    }));
+    options.add("EvalGeneric",Option(false,[](const Option& option) {
+        tiny_generic=bool(option);return std::nullopt;
+    }));
     options.add("EvalVerify",Option(false,[](const Option& option) {
         tiny_verify=bool(option);return std::nullopt;
     }));
@@ -65,7 +72,8 @@ void psqt_load() {
     bool ok=file && std::fread(magic,1,8,file)==8;
     bool version1=ok && !std::memcmp(magic,"S95NN01\0",8);
     bool version2=ok && !std::memcmp(magic,"S95NN02\0",8);
-    bool version3=ok && !std::memcmp(magic,"S95NN03\0",8);
+    tiny_pure=ok && !std::memcmp(magic,"S95NP03\0",8);
+    bool version3=tiny_pure || (ok && !std::memcmp(magic,"S95NN03\0",8));
     if(version1 || version2 || version3) {
         uint32_t header[4];
         ok=std::fread(header,4,4,file)==4
@@ -203,7 +211,7 @@ template<unsigned Width> int tiny_black_width(const Position& pos) {
             // Search can skip evaluation at check nodes. Recover from a nearby
             // computed ancestor before falling back to a complete board scan.
             const StateInfo* changes[8];unsigned count=0;
-            const StateInfo* previous=state;
+            const StateInfo* previous=tiny_refresh_only?nullptr:state;
             while(previous && previous->tiny_generation!=tiny_generation && count<8) {
                 bool king_moved=previous->tiny_before!=NO_PIECE && type_of(previous->tiny_before)==KING
                     && int(color_of(previous->tiny_before))==perspective;
@@ -264,12 +272,18 @@ template<unsigned Width> int tiny_black_width(const Position& pos) {
         for(unsigned j=0;j<width;++j)
             activation[relative*width+j]=std::max(0,std::min(128,state->tiny_accumulator[stm^relative][j]));
     int correction=tiny_output32?tiny_correction<int32_t,Width>(activation):tiny_correction<int64_t,Width>(activation);
-    int black=pos.state()->materialValue+(stm?-correction:correction);
+    int black=(tiny_pure?0:pos.state()->materialValue)+(stm?-correction:correction);
     return std::max(-12000,std::min(12000,black));
 }
 
 int tiny_black(const Position& pos) {
-    if(tiny_standard_halfkp) {
+    if(tiny_standard_halfkp && !tiny_generic) {
+        if(tiny_width==4)return tiny_black_width<4>(pos);
+        if(tiny_width==6)return tiny_black_width<6>(pos);
+        if(tiny_width==10)return tiny_black_width<10>(pos);
+        if(tiny_width==12)return tiny_black_width<12>(pos);
+        if(tiny_width==24)return tiny_black_width<24>(pos);
+        if(tiny_width==32)return tiny_black_width<32>(pos);
         if(tiny_width==8)return tiny_black_width<8>(pos);
         if(tiny_width==16)return tiny_black_width<16>(pos);
     }
