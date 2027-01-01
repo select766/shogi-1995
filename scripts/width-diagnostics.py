@@ -15,24 +15,34 @@ buf=model.read_bytes()
 assert buf[:8] in (b'S95NP03\0',b'S95NN03\0')
 pure=buf[:8]==b'S95NP03\0'
 n,w,h,stride=map(int,np.frombuffer(buf,'<u4',4,8))
-assert (n,h,stride)==(125388,0,1548)
+assert (n,stride)==(125388,1548) and 1<=w<=32 and 0<=h<=32
 emb=np.frombuffer(buf,'<i2',n*w,24).reshape(n,w)
 bias=np.frombuffer(buf,'<i4',w,24+2*n*w)
-head=np.frombuffer(buf,'<i2',2*w,24+2*n*w+4*w)
+pos=24+2*n*w+4*w
+if h:
+    fc=np.frombuffer(buf,'<i2',2*w*h,pos).reshape(h,2*w)
+    pos+=4*w*h
+    fc_bias=np.frombuffer(buf,'<i4',h,pos)
+    pos+=4*h
+head=np.frombuffer(buf,'<i2',h or 2*w,pos)
+assert len(buf)==pos+2*len(head)+4
 offset=int(np.frombuffer(buf,'<i4',1,len(buf)-4)[0])
 mat=material_initial_weights()
 def evaluate(x):
     material=mat[x].sum(2)
     material=material[:,0]-material[:,1]
     a=(emb[x].sum(2,dtype=np.int32)+bias).clip(0,128)
-    raw=a.reshape(len(x),-1)@head.astype('int64')+offset
+    a=a.reshape(len(x),-1).astype(np.int64)
+    if h:
+        a=((a@fc.T+fc_bias+32)//64).clip(0,128)
+    raw=a@head+offset
     correction=np.sign(raw)*((abs(raw)+128)//256)
     return material,correction,(correction+(0 if pure else material)).clip(-12000,12000)
 val=disk/'training/halfkp-features-v1/validation'
 features=np.memmap(val/'features.i4','<i4','r').reshape(-1,2,38)
 y=np.fromfile(val/'targets.f4','<f4').astype(float)
 m,c,v=[np.concatenate(group) for group in zip(*(evaluate(chunk) for chunk in np.array_split(features,64)))]
-r=dict(tag=tag,sha256=hashlib.sha256(buf).hexdigest(),width=w,pure=pure,bytes=len(buf),parameters=n*w+3*w+1,
+r=dict(tag=tag,sha256=hashlib.sha256(buf).hexdigest(),width=w,pure=pure,bytes=len(buf),hidden=h,parameters=n*w+w+(2*w+1)*h+len(head)+1,
        material_net_corr=float(np.corrcoef(m,c)[0,1]),groups={})
 for name,mask in [('all',np.ones(len(y),bool)),('equal',m==0),('sacrifice',(m<=-90)&(y>0))]:
     group={'count':int(mask.sum())}

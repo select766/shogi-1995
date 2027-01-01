@@ -1,4 +1,5 @@
 """Train the width sweep from an exact, RAM-packed copy of HalfKP rows."""
+import re
 import argparse, hashlib, json, os, time, sys
 from pathlib import Path
 os.environ['CUBLAS_WORKSPACE_CONFIG']=':4096:8'
@@ -34,12 +35,15 @@ def unpack(rows,inv):
     return torch.stack((r[:,:38],inv[r[:,:38]]),1)+r[:,38:,None]*STRIDE
 
 def train(tag,epochs):
-    pure=tag.startswith('p')
-    width=int(tag[1:])
+    match=re.fullmatch(r'([mp])([1-9][0-9]*)(?:h([1-9][0-9]*))?',tag)
+    if not match:raise ValueError(tag)
+    pure=match[1]=='p'
+    width=int(match[2])
+    hidden=int(match[3] or 0)
     out=root/tag
     out.mkdir(exist_ok=True)
     torch.manual_seed(20261106)
-    model=HalfKPNetwork(width).cuda()
+    model=HalfKPNetwork(width,hidden).cuda()
     if pure:model.material_cp.zero_()
     opt=torch.optim.Adam(model.parameters(),lr=.003)
     sched=torch.optim.lr_scheduler.ReduceLROnPlateau(opt,mode='min',factor=.3,patience=2,threshold=1e-5,threshold_mode='abs',min_lr=3e-6)
@@ -85,12 +89,13 @@ def train(tag,epochs):
         torch.save(dict(identity=identity,model=model.state_dict(),opt=opt.state_dict(),sched=sched.state_dict(),rng=torch.cuda.get_rng_state(),history=history),out/'temp.pt')
         (out/'temp.pt').replace(out/'last.pt')
         (out/'history.json').write_text(json.dumps(history,indent=2))
-    report=dict(identity=identity,tag=tag,pure=pure,width=width,epochs=epochs,history=history,best=best,sha256=hashlib.sha256((out/'model.bin').read_bytes()).hexdigest())
+    report=dict(identity=identity,tag=tag,pure=pure,width=width,hidden=hidden,epochs=epochs,history=history,best=best,sha256=hashlib.sha256((out/'model.bin').read_bytes()).hexdigest())
     (out/'manifest.tmp').write_text(json.dumps(report,indent=2))
     (out/'manifest.tmp').replace(out/'manifest.json')
 
 if __name__=='__main__':
     p=argparse.ArgumentParser()
+    p.add_argument('--output',type=Path)
     p.add_argument('--pilot',action='store_true')
     p.add_argument('--epochs',type=int,default=40)
     p.add_argument('tags',nargs='+')
@@ -101,7 +106,7 @@ if __name__=='__main__':
     torch.ones(1,device='cuda')
     data=Path('.local/feature-cache/halfkp-128m-v1/train')
     valid=Path('/media/select766/HDCZ-UT/s7ubuntu/dev/shogi-1995/training/halfkp-features-v1/validation')
-    root=Path('.local/width/pilot' if args.pilot else '/media/select766/HDCZ-UT/s7ubuntu/dev/shogi-1995/models/width-20261229')
+    root=args.output or Path('.local/width/pilot' if args.pilot else '/media/select766/HDCZ-UT/s7ubuntu/dev/shogi-1995/models/width-20261229')
     root.mkdir(exist_ok=True,parents=True)
     m=read(data/'manifest.json')
     ref=read(Path('manifests/halfkp-features-128m-v1-training.json'))
